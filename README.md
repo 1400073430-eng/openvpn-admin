@@ -127,3 +127,11 @@ sudo bash scripts/uninstall.sh
 内置安装脚本来自 [Nyr/openvpn-install](https://github.com/Nyr/openvpn-install)，其源码保留原作者声明，许可证见 [scripts/vendor/LICENSE](scripts/vendor/LICENSE)。
 
 `scripts/upgrade-ipv6-ui.sh` 是已停用的旧升级入口，执行时只提示改用完整升级；`scripts/verify-v4.2-blacklist.sh` 是旧诊断命令的兼容转发入口。它们不参与新版本部署，保留是为了让旧操作命令给出明确结果。
+# 目录规范
+
+新部署请使用 `deploy/install.sh`、`deploy/preflight.sh`、`deploy/upgrade.sh`
+和 `deploy/uninstall.sh`。运维命令使用 `ops/cli/client.sh`，只读诊断使用
+`ops/diagnostics/server.sh`。旧的 `scripts/` 路径继续作为兼容入口，不再在其中
+新增业务逻辑。完整目录和分支规则见 `ARCHITECTURE.md`。
+
+
