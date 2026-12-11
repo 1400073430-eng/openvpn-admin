@@ -79,3 +79,10 @@
 保留非 root Web、NoNewPrivileges、root 任务队列、EasyRSA 证书管理、Cookie/服务端会话、Argon2id 与历史密码迁移、连接速率/历史、服务器解析域名后更新 nftables 黑名单，以及 IPv6 状态检测和独立双栈迁移脚本。
 
 双栈脚本使用 VPN 内部 IPv6 网段与 NAT66，具备条件检测、配置备份、失败回滚和开机规则加载；没有可用公网 IPv6 时拒绝应用。它不会向 VPS 服务商自动申请或购买 IPv6。
+## Unreleased
+
+- Unified uninstall behavior: `scripts/uninstall.sh` now defaults to `--panel-only` and requires an explicit `--purge-all` confirmation before removing OpenVPN/PKI data.
+- Added a shared exclusive lock for privileged PKI, firewall, and blacklist operations; the CLI certificate path uses the same lock.
+- Installer now prints a preflight-style mutation plan before package, service, firewall, and data changes.
+
+
