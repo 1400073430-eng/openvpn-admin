@@ -133,6 +133,19 @@ init_install() {
     log_success "日志文件初始化: ${LOG_FILE}"
 }
 
+# Print the mutation plan before any package/service work.  This keeps the
+# deployment contract visible even when the installer is run non-interactively.
+show_install_plan() {
+    [[ "$RUN_MODE" == "diagnose" || "$RUN_MODE" == "fix-certs" ]] && return 0
+    echo ""
+    echo "===== 安装变更清单 ====="
+    echo "将检查并可能修改：apt 软件包、${WEB_PORT}/TCP 管理端口、OpenVPN 配置、systemd 单元、"
+    echo "应用数据目录 ${INSTALL_DIR}、/etc/openvpn-admin/privileged.env，以及产品专用 nftables 规则。"
+    echo "安装过程写入 ${LOG_FILE}；已有 .env/数据库会尽量复用，VPN PKI 不会在普通安装中删除。"
+    echo "失败后可用 --repair 重跑；彻底删除请使用 scripts/uninstall.sh --purge-all。"
+    echo "========================"
+}
+
 # ============================================================
 # 第1步：检测 Ubuntu 系统版本
 # ============================================================
@@ -1773,6 +1786,7 @@ print_summary() {
 # ============================================================
 main() {
     init_install "$@"
+    show_install_plan
 
     # ---- 诊断：检查数据库/证书，修复数据权限并初始化缺失表 ----
     if [[ "$RUN_MODE" == "diagnose" ]]; then
@@ -1855,4 +1869,5 @@ main() {
 main "$@"
 
 exit "$((CHECK_FAILURES > 0))"
+
 
