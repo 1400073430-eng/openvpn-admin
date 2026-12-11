@@ -1,11 +1,26 @@
 #!/usr/bin/env bash
-# Complete destructive removal of OpenVPN Admin and the OpenVPN server configuration.
-# Run on Ubuntu/Debian as root: sudo bash uninstall-openvpn-admin-complete.sh
+# Unified removal entry point. Default keeps the OpenVPN business; use --purge-all
+# only when the VPN, PKI and product-owned firewall state must also be destroyed.
 set -Eeuo pipefail
 umask 077
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 die() { printf '[错误] %s\n' "$*" >&2; exit 1; }
 uninstall_issues=0
+MODE="panel-only"
+for arg in "$@"; do
+  case "$arg" in
+    --panel-only) MODE="panel-only" ;;
+    --purge-all) MODE="purge-all" ;;
+    -h|--help)
+      cat <<'HELP'
+用法: sudo bash scripts/uninstall.sh [--panel-only|--purge-all]
+  --panel-only  删除管理面板、任务、日志和专用规则，保留 OpenVPN、PKI 与客户端配置（默认）
+  --purge-all    在二次确认后删除面板及 OpenVPN/PKI/产品专用防火墙状态
+HELP
+      exit 0 ;;
+    *) die "未知参数: $arg（使用 --help 查看用法）" ;;
+  esac
+done
 mark_issue() {
   uninstall_issues=$((uninstall_issues + 1))
   log "[未完成] $*"
@@ -20,6 +35,18 @@ report_uninstall_result() {
 [[ ${EUID:-$(id -u)} -eq 0 ]] || die "请使用 root 运行：sudo bash $0"
 command -v systemctl >/dev/null 2>&1 || die "未找到 systemctl；此脚本面向 Ubuntu/Debian 的 systemd 系统。"
 
+if [[ "$MODE" == "panel-only" ]]; then
+cat <<'NOTICE'
+============================================================
+删除 OpenVPN Admin 管理面板（保留 VPN 业务）
+============================================================
+将删除面板程序、数据库、systemd 任务、专用日志与面板专用规则。
+不会删除 /etc/openvpn、Easy-RSA PKI、客户端配置或 OpenVPN 服务。
+============================================================
+NOTICE
+read -r -p '如确认删除管理面板，请输入 REMOVE-PANEL：' confirmation
+[[ "$confirmation" == "REMOVE-PANEL" ]] || die "确认文本不匹配，未执行删除。"
+else
 cat <<'NOTICE'
 ============================================================
 警告：彻底删除 OpenVPN Admin + OpenVPN 服务/配置
@@ -40,6 +67,7 @@ cat <<'NOTICE'
 NOTICE
 read -r -p '如确认永久删除，请输入 DELETE-ALL-OPENVPN-DATA：' confirmation
 [[ "$confirmation" == "DELETE-ALL-OPENVPN-DATA" ]] || die "确认文本不匹配，未执行删除。"
+fi
 
 log "停止并禁用 OpenVPN / OpenVPN Admin 相关 systemd 单元"
 mapfile -t units < <(
@@ -48,14 +76,19 @@ mapfile -t units < <(
     systemctl list-units --all --no-legend --no-pager 2>/dev/null | awk '{print $1}'
   } | grep -E '^(openvpn(@[^ ]*)?\.service|openvpn-server@[^ ]*\.service|openvpn-client@[^ ]*\.service|openvpn-admin[^ ]*\.(service|socket|path|timer|target)|ovpn-admin[^ ]*\.(service|socket|path|timer|target)|ovpn-blacklist[^ ]*\.(service|socket|path|timer|target))$' | sort -u || true
 )
+if [[ "$MODE" == "panel-only" ]]; then
+  units=("${units[@]//openvpn*}")
+fi
 for unit in "${units[@]:-}"; do
   [[ -n "$unit" ]] || continue
   systemctl disable --now "$unit" >/dev/null 2>&1 || true
   systemctl stop "$unit" >/dev/null 2>&1 || true
 done
-for unit in openvpn.service openvpn@server.service openvpn-server@server.service; do
-  systemctl disable --now "$unit" >/dev/null 2>&1 || true
-done
+if [[ "$MODE" == "purge-all" ]]; then
+  for unit in openvpn.service openvpn@server.service openvpn-server@server.service; do
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  done
+fi
 
 log "删除 OpenVPN Admin 专用 systemd 单元与程序"
 rm -f \
@@ -96,12 +129,17 @@ find /var/log -maxdepth 1 -type f \
   \( -name 'openvpn-admin.log' -o -name 'openvpn-admin-install.log' -o -name 'openvpn-admin-uninstall.log' \
      -o -name 'ovpn-admin.log' -o -name 'ovpn-admin-install.log' -o -name 'ovpn-admin-uninstall.log' \) -delete 2>/dev/null || true
 
+if [[ "$MODE" == "purge-all" ]]; then
 log "删除 OpenVPN 服务配置、证书、密钥和运行数据"
 # Standard OpenVPN-specific paths only; do not delete generic /etc/ssl or other apps' PKI.
 rm -rf -- /etc/openvpn /var/lib/openvpn /var/log/openvpn /run/openvpn /var/run/openvpn /etc/easy-rsa /opt/easy-rsa /usr/local/share/easy-rsa
+fi
 
 log "删除域名黑名单与双栈专用配置"
-rm -f /etc/sysctl.d/90-ovpn-admin-dualstack.conf /etc/openvpn-admin/dualstack.nft /etc/openvpn-admin/privileged.env
+rm -f /etc/openvpn-admin/privileged.env
+if [[ "$MODE" == "purge-all" ]]; then
+  rm -f /etc/sysctl.d/90-ovpn-admin-dualstack.conf /etc/openvpn-admin/dualstack.nft
+fi
 rmdir /etc/openvpn-admin 2>/dev/null || true
 rm -rf -- /var/lib/ovpn-admin-dualstack
 rm -f /etc/dnsmasq.d/ovpn-blacklist.conf /etc/dnsmasq.d/.ovpn-blacklist.conf.tmp
@@ -153,13 +191,14 @@ done
 
 if command -v nft >/dev/null 2>&1; then
   nft delete table inet ovpn_admin >/dev/null 2>&1 || true
-  nft delete table inet ovpn_dualstack >/dev/null 2>&1 || true
+  [[ "$MODE" == "purge-all" ]] && nft delete table inet ovpn_dualstack >/dev/null 2>&1 || true
 fi
 
 log "删除 OpenVPN Admin 专用系统账户（若存在）"
 if getent passwd ovpn-admin >/dev/null 2>&1; then userdel ovpn-admin >/dev/null 2>&1 || mark_issue "系统用户 ovpn-admin 删除失败"; fi
 if getent group ovpn-admin >/dev/null 2>&1; then groupdel ovpn-admin >/dev/null 2>&1 || mark_issue "系统组 ovpn-admin 删除失败"; fi
 
+if [[ "$MODE" == "purge-all" ]]; then
 log "卸载 OpenVPN / Easy-RSA 软件包（若由 apt 安装）"
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
@@ -167,12 +206,15 @@ if command -v apt-get >/dev/null 2>&1; then
 else
   mark_issue "未找到 apt-get，未验证软件包卸载状态"
 fi
+fi
 
 systemctl daemon-reload
 systemctl reset-failed >/dev/null 2>&1 || true
 log "执行完成，检查常见残留路径"
 leftover=0
-for path in /opt/openvpn-admin /etc/openvpn /var/spool/ovpn-admin /usr/local/sbin/ovpn-admin-priv /usr/local/sbin/ovpn-admin-job-worker; do
+paths=(/opt/openvpn-admin /var/spool/ovpn-admin /usr/local/sbin/ovpn-admin-priv /usr/local/sbin/ovpn-admin-job-worker)
+[[ "$MODE" == "purge-all" ]] && paths+=(/etc/openvpn)
+for path in "${paths[@]}"; do
   if [[ -e "$path" ]]; then printf '[残留] %s\n' "$path"; leftover=1; fi
 done
 if command -v nft >/dev/null 2>&1 && nft list table inet ovpn_admin >/dev/null 2>&1; then
@@ -188,3 +230,4 @@ for unit in "${units[@]:-}"; do
   fi
 done
 report_uninstall_result
+
