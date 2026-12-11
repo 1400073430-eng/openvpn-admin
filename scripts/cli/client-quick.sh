@@ -44,6 +44,13 @@ check_name() {
     [[ "$name" =~ ^[a-zA-Z0-9_\-]{2,32}$ ]] || log_fail "客户端名不合法（2-32位字母数字下划线中划线）"
 }
 require_root() { [[ $EUID -eq 0 ]] || log_fail "请使用 root 运行: sudo $0"; }
+acquire_mutation_lock() {
+    mkdir -p /run/ovpn-admin
+    exec 9>/run/ovpn-admin/privileged.lock
+    if command -v flock >/dev/null 2>&1; then
+        flock -x 9 || log_fail "无法获取证书操作锁"
+    fi
+}
 require_nyr() {
     [[ -x "${EASYRSA_DIR}/easyrsa" ]] || log_fail "未找到 EasyRSA: ${EASYRSA_DIR}/easyrsa"
     [[ -f "$CLIENT_COMMON" ]] || log_fail "未找到客户端模板: ${CLIENT_COMMON}"
@@ -77,7 +84,7 @@ cmd_list() {
 }
 cmd_add() {
     local client="$1"
-    check_name "$client"; require_root; require_nyr
+    check_name "$client"; require_root; require_nyr; acquire_mutation_lock
     [[ -f "${EASYRSA_DIR}/pki/issued/${client}.crt" ]] && log_fail "客户端已存在: $client"
     log_info "正在签发证书..."
     cd "$EASYRSA_DIR"
@@ -87,7 +94,7 @@ cmd_add() {
 }
 cmd_revoke() {
     local client="$1"
-    check_name "$client"; require_root; require_nyr
+    check_name "$client"; require_root; require_nyr; acquire_mutation_lock
     [[ -f "${EASYRSA_DIR}/pki/issued/${client}.crt" ]] || log_fail "客户端不存在: $client"
     log_info "正在吊销..."
     cd "$EASYRSA_DIR"
@@ -151,3 +158,4 @@ case "$ACTION" in
         exit 1
         ;;
 esac
+
