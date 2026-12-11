@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib, os, re, shutil, subprocess, sys, tempfile
+import fcntl
 from pathlib import Path
 
 # sudo 默认会清理大部分环境变量；root helper 只读取 root-owned 配置文件，
@@ -51,6 +52,7 @@ OPENVPN_SERVICE = os.environ.get("OVPM_OPENVPN_SERVICE", "openvpn-server@server"
 DATA_DIR = Path(os.environ.get("OVPM_DATA_DIR", "/opt/openvpn-admin/data"))
 CRL_FILE = Path(os.environ.get("OVPM_CRL_FILE", OPENVPN_DIR / "crl.pem"))
 CLIENT_CERT_DIR = Path(os.environ.get("OVPM_CLIENT_CERT_DIR", EASYRSA_DIR / "pki" / "inline" / "private"))
+LOCK_FILE = Path("/run/ovpn-admin/privileged.lock")
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
 IP_RE = re.compile(r"^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$")
 
@@ -59,6 +61,17 @@ def fail(msg):
 
 def root_only():
     return 0 if os.geteuid() == 0 else fail("must run as root")
+
+def acquire_lock():
+    """Serialize PKI, blacklist and firewall mutations across web/jobs/CLI."""
+    try:
+        LOCK_FILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    except OSError as exc:
+        fail(f"cannot acquire operation lock: {exc}")
+        return None
 
 def run(argv, cwd=None, env=None, timeout=30):
     return subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout, check=False)
@@ -289,6 +302,8 @@ def main():
     rc=root_only()
     if rc: return rc
     if len(sys.argv)<2: return fail("command required")
+    lock_fd = acquire_lock()
+    if lock_fd is None: return 2
     op=sys.argv[1]
     if op in {"reload-openvpn","restart-openvpn"}: return service_action(OPENVPN_SERVICE,"reload" if op=="reload-openvpn" else "restart")
     if op=="easyrsa": return easyrsa(sys.argv[2:])
@@ -303,4 +318,5 @@ def main():
     return fail("operation not allowed")
 
 if __name__=="__main__": sys.exit(main())
+
 
