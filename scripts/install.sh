@@ -49,8 +49,10 @@ VPN_PORT=1194
 
 # 运行模式：install | repair | diagnose | fix-certs
 RUN_MODE="install"
+ASSUME_YES=0
 CHECK_FAILURES=0
 INITIAL_CREDENTIALS_REUSED=0
+STATE_FILE="/var/lib/openvpn-admin/install-state"
 
 # 脚本自身目录（用于定位内嵌 Nyr 安装器）
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -98,12 +100,14 @@ init_install() {
             --diagnose|-d)   RUN_MODE="diagnose" ;;
             --install|-i)    RUN_MODE="install" ;;
             --fix-certs|-c)  RUN_MODE="fix-certs" ;;
+            --yes|-y)        ASSUME_YES=1 ;;
             --help|-h)
-                echo "用法: sudo bash install.sh [--install|--repair|--diagnose|--fix-certs]"
+                echo "用法: sudo bash install.sh [--install|--repair|--diagnose|--fix-certs] [--yes]"
                 echo "  --install    全新安装 / 覆盖升级（默认）"
                 echo "  --repair     修复启动/登录/证书（清旧入口、重部署、重写 systemd、修 PKI 权限）"
                 echo "  --diagnose   诊断登录、数据库、证书链路（会修复数据权限并初始化缺失表，不是只读检查）"
                 echo "  --fix-certs  仅修复证书链路（NoNewPrivileges / PKI 权限 / root 任务队列）"
+                echo "  --yes        跳过安装确认（用于自动化部署）"
                 exit 0
                 ;;
         esac
@@ -144,6 +148,29 @@ show_install_plan() {
     echo "安装过程写入 ${LOG_FILE}；已有 .env/数据库会尽量复用，VPN PKI 不会在普通安装中删除。"
     echo "失败后可用 --repair 重跑；彻底删除请使用 scripts/uninstall.sh --purge-all。"
     echo "========================"
+}
+
+state_mark() {
+    mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null || true
+    printf '%s\n' "$1" > "$STATE_FILE" 2>/dev/null || true
+}
+
+confirm_install_plan() {
+    [[ "$ASSUME_YES" -eq 1 ]] && return 0
+    echo ""
+    echo "请确认以上变更范围。安装过程中会写入系统服务、网络配置和应用目录。"
+    read -r -p "输入 INSTALL 继续，其他输入退出：" answer
+    [[ "$answer" == "INSTALL" ]] || { log_warn "用户取消安装，未执行系统修改"; exit 0; }
+}
+
+preflight_install() {
+    log_info "执行安装前预检..."
+    command -v systemctl >/dev/null 2>&1 || { log_fail "预检" "缺少 systemctl"; return 1; }
+    command -v ip >/dev/null 2>&1 || { log_fail "预检" "缺少 ip 命令"; return 1; }
+    local avail_kb
+    avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+    [[ "$avail_kb" =~ ^[0-9]+$ && "$avail_kb" -ge 1048576 ]] || log_warn "根分区可用空间少于 1 GiB"
+    log_success "安装前预检通过"
 }
 
 # ============================================================
@@ -1816,6 +1843,8 @@ main() {
     # ---- 修复模式：清旧入口、重部署、重写 systemd、校验登录/证书 ----
     if [[ "$RUN_MODE" == "repair" ]]; then
         check_ubuntu
+        preflight_install
+        confirm_install_plan
         if [[ -f "${INSTALL_DIR}/.env" ]]; then
             wp=$(grep -E '^OVPM_WEB_PORT=' "${INSTALL_DIR}/.env" | cut -d= -f2- | tr -d ' \r')
             [[ "$wp" =~ ^[0-9]+$ ]] && WEB_PORT="$wp"
@@ -1849,9 +1878,15 @@ main() {
     # ---- 默认：完整安装 / 覆盖升级 ----
     check_ubuntu
     check_port
+    preflight_install
+    confirm_install_plan
+    state_mark preflight
     get_server_ip
+    state_mark server_ip
     install_system_deps
+    state_mark dependencies
     deploy_project
+    state_mark project
     deploy_cli_tools
     setup_openvpn
     setup_openvpn_config
@@ -1860,8 +1895,10 @@ main() {
     setup_service_user
     setup_blacklist_runtime
     setup_systemd
+    state_mark services
     setup_firewall
     verify_install
+    state_mark complete
     print_summary
 }
 
